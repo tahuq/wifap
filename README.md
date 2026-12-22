@@ -1,113 +1,65 @@
-# wifap
+# racat
 
-A tiny Python checker: iat audit for JSON Web Tokens, readable in one sitting.
+Unicode normalisation checker: racat finds text that looks identical on screen but differs underneath, in filenames, source code and data.
 
-Iat audit checks for JSON Web Tokens (python, single file, no dependencies)
+## A puzzle it solves
 
+A user cannot log in although the username on their ticket matches the database character for character. It doesn't. One side stores `é` as a single code point, U+00E9, and the other as `e` followed by a combining acute, U+0301. Comparison by bytes says they are different people.
 
-## Documentation
-
-- [Usage guide](./USAGE.md): commands, flags and exit codes
-- [Design notes](./DESIGN.md): scope and the decisions behind the output format
-- [FAQ](./FAQ.md): common questions about iat audit
-- [Changelog](./CHANGELOG.md): what changed in each release
-- [Examples](./EXAMPLES.md): sample inputs and the reports they produce
-- [Releases](https://github.com/tahuq/wifap/releases) and [wiki](https://github.com/tahuq/wifap/wiki)
-
-## The problem
-
-HS256 and RS256 confusion lets a public key be used as an HMAC secret. That alone justifies a check. Add the fact that clock skew between issuer and verifier needs a small leeway.
-
-## Setup
+## Usage
 
 ```sh
-pip install git+https://github.com/tahuq/wifap
+racat scan src/ data/users.csv
 ```
 
-Zero dependencies; requires Python 3.10 or newer.
+```
+data/users.csv:41  not NFC      "Jose\u0301"  -> "Jos\u00e9"
+src/auth.js:12     mixed script "pаypal" contains CYRILLIC SMALL LETTER A
+src/auth.js:30     bidi control U+202E inside a comment
+docs/a.md:7        invisible    U+200B between "no" and "where"
+```
 
-## Quick start
+## Forms in brief
+
+NFC composes characters and is what most of the web expects. NFD splits them apart, and you meet it in filenames that passed through older Macs. NFKC and NFKD go further and fold compatibility variants, turning a full width `Ａ` into `A` and the ligature `ﬁ` into two letters. That folding loses information, so it suits matching keys and is wrong for stored prose.
+
+## Fixing
 
 ```sh
-python -m wifap sample.jwt
+racat fix --form NFC data/users.csv
 ```
 
-From code:
+Only the form is changed. Mixed script words, control characters and invisible spaces are reported and left alone, because the right repair depends on intent. Zero width joiners are legitimate inside emoji sequences and several writing systems, and they are not flagged there.
 
-```python
-from main import run
+## Installing
 
-code = run(["--json", "sample.jwt"])
-raise SystemExit(code)
-```
+Build with `dune build` under OCaml 5. The Unicode tables are compiled in; `racat --unicode` prints which version of the standard they come from.
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+## Filenames
 
-## Command-line options
+`racat names ~/Projects` lists entries in a directory whose names collide after normalisation. Those trees cannot be checked out safely on a file system that normalises, and one file of each pair will appear to vanish.
 
-| Option | Effect |
+## Flags
+
+| Flag | Effect |
 |---|---|
-| `--json` | emit a JSON array of findings |
-| `--first N` | check only the first N tokens |
-| `--from-stdin` | take input on standard input |
-| `--no-output` | only the exit status matters |
-| `--stop` | halt after the first failing check |
+| `--confusables` | compare identifiers against a list you supply |
+| `--script Latin,Greek` | allow these together in one word |
+| `--only bidi` | run a single category |
+| `--stdin-name x.py` | pick comment rules for piped input |
 
-## Checks
+## Exit status
 
-- Alg none must be rejected, or anyone can forge a token.
-- The payload is only encoded, not encrypted, unless it is a JWE.
-- Exp, nbf and iat are seconds since the epoch, not milliseconds.
+0 when clean, 1 when something was reported, 2 when a file is not valid UTF-8. The last case is listed with the byte offset of the first bad sequence.
 
-## Common questions
+## What it leaves alone
 
-**Same input, same output?**
-Yes, byte for byte.
+Case folding and locale rules, such as the Turkish dotted I, are a separate problem. Binary files are skipped. Normalisation also has to be applied at the boundary where input arrives; cleaning a database once does nothing for the rows that show up tomorrow.
 
-**Does it touch the original JSON Web Tokens?**
-Never. Fixes, if requested, go to a new file.
+## Trojan source
 
-**Why not a full framework?**
-This is meant to be dropped into a script without adding a dependency tree.
+Bidirectional control characters can reorder how a line is displayed, so a reviewer sees a comment where the compiler sees live code. There is almost no honest reason to have U+202E in a program. If you keep right to left strings in source for localisation, write them as escapes, which review tools display faithfully, or move them to resource files and exclude that folder from the bidi category.
 
-**CI friendly?**
-Yes; exit status plus optional JSON.
+## In a commit hook
 
-
-## Not supported
-
-No automatic repair of broken tokens; they are listed instead.
-
-## Reporting issues
-
-Pull requests should add a test that fails before the fix.
-
-## Reference
-
-HS256 and RS256 confusion lets a public key be used as an HMAC secret. Clock skew between issuer and verifier needs a small leeway. Alg none must be rejected, or anyone can forge a token. The payload is only encoded, not encrypted, unless it is a JWE. Exp, nbf and iat are seconds since the epoch, not milliseconds. Base64url drops padding, so standard base64 decoders may fail.
-
-## Example run
-
-```
-[OK] wifap token=1 HS256 and RS256 confusion lets a public key be used as an HM
-[FIXABLE] wifap token=2 clock skew between issuer and verifier needs a small leeway
-[WARN] wifap token=3 alg none must be rejected, or anyone can forge a token
-[WARN] wifap token=4 the payload is only encoded, not encrypted, unless it is a J
-[FIXABLE] wifap token=5 exp, nbf and iat are seconds since the epoch, not millisecon
-[WARN] wifap token=6 base64url drops padding, so standard base64 decoders may fai
-[OK] wifap token=7 HS256 and RS256 confusion lets a public key be used as an HM
-[WARN] wifap token=8 clock skew between issuer and verifier needs a small leeway
-[FIXABLE] wifap token=9 alg none must be rejected, or anyone can forge a token
-```
-
-## How it is tested
-
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
-
-## Principles
-
-Unclear input is flagged rather than interpreted. Results on stdout, errors on stderr. Fails closed; options open it up.
-
-## Releases
-
-- 0.1.0 published as a GitHub release.
+`git diff --cached --name-only | xargs racat scan` keeps new problems out while you clean the old ones at your own pace.
